@@ -2,9 +2,9 @@
 
 基于 Moya 的 Swift 网络请求组件。每次请求传入**完整响应类型**，同一个 Provider 就能处理列表、详情和不同格式的业务响应。回调、async/await、Combine、RxSwift 共用一套 HTTP 状态检查和解码逻辑。
 
-[安装](#安装) · [快速开始](#快速开始) · [四种调用方式](#四种调用方式) · [响应适配](#响应适配) · [状态与错误](#状态与错误) · [插件和日志](#插件和日志) · [常见问题](#常见问题)
+[集成](#集成) · [快速开始](#快速开始) · [四种调用方式](#四种调用方式) · [响应适配](#响应适配) · [状态与错误](#状态与错误) · [插件和日志](#插件和日志) · [常见问题](#常见问题)
 
-## 安装
+## 集成
 
 支持 iOS 16 及以上。Package.swift 使用 Swift tools 6.2，组件使用 Swift 6 语言模式。依赖 Moya、Alamofire、CombineMoya 和 RxSwift。
 
@@ -30,7 +30,7 @@
 pod 'MKAPIProvider', :git => 'https://github.com/Fushanshui-j/MKAPIProvider.git', :branch => 'master'
 ```
 
-本地开发可以改用 `pod 'MKAPIProvider', :path => '../MKAPIProvider'`。每个 target 只选一种方式引入同一套网络依赖，避免重复链接。
+每个 target 只选一种方式引入同一套网络依赖，避免重复链接。
 
 ### 导入
 
