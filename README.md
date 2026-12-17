@@ -4,6 +4,33 @@
 
 [集成](#集成) · [快速开始](#快速开始) · [四种调用方式](#四种调用方式) · [响应适配](#响应适配) · [状态与错误](#状态与错误) · [插件和日志](#插件和日志) · [常见问题](#常见问题)
 
+## 运行完整示例
+
+```bash
+git clone https://github.com/Fushanshui-j/MKAPIProvider.git
+open MKAPIProvider/Example/MKAPIProviderExample.xcodeproj
+```
+
+用支持 Swift 6.2 的 Xcode 打开[示例工程](Example/MKAPIProviderExample.xcodeproj)，选择 **MKAPIProviderExample** 和 iOS 16 或更高版本的 iPhone 模拟器，按 **⌘R**。工程直接引用仓库内的组件源码。首次解析第三方依赖时需要联网，真机运行还需选择签名团队。
+
+[查看完整示例源码](Example/Example.swift) · 集成到已有 App 时，只需参考页面和调用逻辑，保留自己项目的 App 入口。
+
+<img src="Docs/Example.jpg" width="280" alt="MKAPIProvider 示例在 iPhone 模拟器中的运行效果">
+
+### 操作步骤与预期结果
+
+启动时用 Moya 的 immediatelyStub 返回一份本地成员列表，屏幕显示 Ada。右上角「重试」会再次执行，整个过程无需服务器、账号或 Token。
+
+| 从哪里读 | 运行时发生什么 |
+| --- | --- |
+| `MKExampleAPI.names` | 定义路径、请求方法和 sampleData。替换 JSON 就能复现后台的返回结构 |
+| `MKExampleResponse<Value>` | 业务层用 isSuccess 判断成功，Value 决定 data 的解码目标 |
+| `mkExample()` | 对同一数据分别演示回调、async/await、Combine 和 RxSwift 的 Single 映射 |
+| `mkExampleFailures()` | 以固定输入验证七个错误场景，观察控制台的分类与提示文案 |
+| `MKRequestDemo.run()` | 请求期间禁用重试，结束后恢复按钮。页面显示成员或失败原因 |
+
+页面下方的离线和超时提示是主动生成的样本，和上方成功请求相互独立。真实网络请求要持有 Combine 订阅或 RxSwift 的 DisposeBag，直到请求完成或页面主动取消。
+
 ## 集成
 
 支持 iOS 16 及以上。Package.swift 使用 Swift tools 6.2，组件使用 Swift 6 语言模式。依赖 Moya、Alamofire、CombineMoya 和 RxSwift。
@@ -42,20 +69,8 @@ pod 'MKAPIProvider', :git => 'https://github.com/Fushanshui-j/MKAPIProvider.git'
 
 ## 第一次运行 · 不连接服务器
 
-1. 将 [MKExample.swift](Example/MKExample.swift) 添加到 App Target，按上文准备依赖。它是示例源码文件，无需配置服务器或 Token。
-2. 在测试页面的 SwiftUI `body` 中放入下面的按钮。点击一次，在 Xcode 控制台观察四种请求结果。
-
-```swift
-Button("运行网络示例") {
-    _Concurrency.Task {
-        do {
-            try await mkExample()
-        } catch {
-            print(error)
-        }
-    }
-}
-```
+1. 运行示例工程，在 Xcode 打开调试控制台，查看请求结果和错误分类。
+2. 点击右上角「重试」，观察按钮状态和请求日志。
 
 示例会先执行 `mkExampleFailures()`，分别展示业务拒绝、空消息、离线、超时、HTTP 503、解码失败和取消。取消时打印“不显示提示”。也可以单独调用这个同步函数。
 
@@ -66,7 +81,7 @@ Button("运行网络示例") {
 
 ## 快速开始
 
-下面的示例使用本地桩数据，可以在没有后端的情况下验证解码。完整代码见 [MKExample.swift](Example/MKExample.swift)，复制到示例工程后，在异步上下文中执行 `try await mkExample()`。
+下面使用本地桩数据验证解码。完整调用见 [Example.swift](Example/Example.swift) 中的 `mkExample()`。
 
 假设接口返回以下 JSON。
 

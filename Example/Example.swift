@@ -3,6 +3,34 @@ import Moya
 import MKAPIProvider
 import Combine
 import RxSwift
+import UIKit
+
+@main
+final class MKAppDelegate: UIResponder, UIApplicationDelegate {
+    func application(_ application: UIApplication,
+                     configurationForConnecting session: UISceneSession,
+                     options: UIScene.ConnectionOptions) -> UISceneConfiguration {
+        let configuration = UISceneConfiguration(name: nil, sessionRole: session.role)
+        configuration.delegateClass = MKSceneDelegate.self
+        return configuration
+    }
+}
+
+final class MKSceneDelegate: UIResponder, UIWindowSceneDelegate {
+    var window: UIWindow?
+
+    func scene(_ scene: UIScene, willConnectTo session: UISceneSession,
+               options connectionOptions: UIScene.ConnectionOptions) {
+        guard let scene = scene as? UIWindowScene else { return }
+        let window = UIWindow(windowScene: scene)
+        window.rootViewController = UINavigationController(rootViewController: MKRequestDemo())
+        window.tintColor = .systemIndigo
+        window.makeKeyAndVisible()
+        self.window = window
+    }
+}
+
+// MARK: - MKAPIProvider 使用示例
 
 struct MKExampleResponse<Value: Decodable>: MKAPIResponse, MKResponseProviding {
     let code: Int
@@ -62,7 +90,8 @@ func mkExampleFailures() {
 }
 
 /// 使用本地桩数据，无需真实服务器。
-func mkExample() async throws {
+@discardableResult
+func mkExample() async throws -> [String] {
     mkExampleFailures()
     let provider = MKAPIProvider<MKExampleAPI>(stubClosure: MoyaProvider.immediatelyStub)
     let type = MKExampleResponse<[String]>.self
@@ -81,4 +110,45 @@ func mkExample() async throws {
                    onFailure: { print(MKResponseStatus(error: $0)) })
     withExtendedLifetime(subscription) {}
     disposable.dispose()
+    guard response.isSuccess else {
+        throw NSError(domain: "Example.Business", code: response.code, userInfo: [
+            NSLocalizedDescriptionKey: mkExampleMessage(.init(response: response)) ?? "请求未通过"
+        ])
+    }
+    return response.data ?? []
+}
+
+@MainActor
+final class MKRequestDemo: UIViewController {
+    private let output = UITextView()
+    override func viewDidLoad() {
+        super.viewDidLoad()
+        title = "离线请求"
+        view.backgroundColor = .systemBackground
+        output.frame = view.bounds.insetBy(dx: 16, dy: 0)
+        output.autoresizingMask = [.flexibleWidth, .flexibleHeight]
+        output.isEditable = false
+        output.font = .preferredFont(forTextStyle: .body)
+        view.addSubview(output)
+        navigationItem.rightBarButtonItem = UIBarButtonItem(title: "重试", primaryAction: UIAction { [weak self] _ in self?.run() })
+        run()
+    }
+
+    private func run() {
+        navigationItem.rightBarButtonItem?.isEnabled = false
+        output.text = "正在读取本地数据…"
+        _Concurrency.Task { [weak self] in
+            defer { self?.navigationItem.rightBarButtonItem?.isEnabled = true }
+            do {
+                let names = try await mkExample()
+                let results = [URLError(.notConnectedToInternet), URLError(.timedOut)]
+                    .compactMap { mkExampleMessage(.init(error: $0)) }
+                self?.output.text = (["成员列表", names.joined(separator: ", "), "", "模拟错误提示"] + results
+                    + ["", "四种调用方式及分类结果见 Xcode 控制台。"]).joined(separator: "\n")
+            } catch {
+                self?.output.text = (error as NSError).domain == "Example.Business"
+                    ? error.localizedDescription : mkExampleMessage(.init(error: error))
+            }
+        }
+    }
 }
