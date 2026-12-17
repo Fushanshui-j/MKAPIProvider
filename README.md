@@ -36,6 +36,28 @@ pod 'MKAPIProvider', :git => 'https://github.com/Fushanshui-j/MKAPIProvider.git'
 
 四种调用方式都通过 `import MKAPIProvider` 获得组件扩展。文件中直接声明 `TargetType`、`AnyCancellable`、`Single` 等类型时，分别导入 Moya、Combine、RxSwift。SwiftPM 用户应在使用这些类型的目标中声明对应产品依赖。
 
+## 第一次运行 · 不连接服务器
+
+1. 将 [MKExample.swift](Example/MKExample.swift) 添加到 App Target，按上文准备依赖。它是示例源码文件，无需配置服务器或 Token。
+2. 在测试页面的 SwiftUI `body` 中放入下面的按钮。点击一次，在 Xcode 控制台观察四种请求结果。
+
+```swift
+Button("运行网络示例") {
+    _Concurrency.Task {
+        do {
+            try await mkExample()
+        } catch {
+            print(error)
+        }
+    }
+}
+```
+
+这里显式使用 `_Concurrency.Task`，避免与 Moya.Task 重名。示例的回调和 RxSwift 打印业务状态，async/await 打印包含 Ada 的成功值，Combine 打印完整响应和完成事件。无需依赖控制台的输出顺序。
+
+3. 把示例 `sampleData` 中的 code 从 200 改为 403，保留其他字段。再次运行，观察业务状态变为 serverFailed，同时 Combine 仍能收到模型。
+4. 将 code 改回 200，再把 data 从字符串数组改成数字。此时解码会抛错，示例中的 `try await` 会提前退出，后面的 Combine 与 RxSwift 语句不会继续执行。测试完成后恢复原始 JSON。
+
 ## 快速开始
 
 下面的示例使用本地桩数据，可以在没有后端的情况下验证解码。完整代码见 [MKExample.swift](Example/MKExample.swift)，复制到示例工程后，在异步上下文中执行 `try await mkExample()`。
