@@ -8,6 +8,10 @@
 
 支持 iOS 16 及以上。Package.swift 使用 Swift tools 6.2，组件使用 Swift 6 语言模式。依赖 Moya、Alamofire、CombineMoya 和 RxSwift。
 
+### 本地验证
+
+在 Xcode 选择 Add Package Dependencies → Add Local，选择含 Package.swift 的 MKAPIProvider 文件夹并关联同名产品。CocoaPods 可使用 `pod 'MKAPIProvider', :path => '../MKAPIProvider'`。切换前移除同一产品的另一来源。以下远端说明适用于包含本次协议变更的提交。
+
 ### Swift Package Manager
 
 在 Xcode 的 **File → Add Package Dependencies** 中输入 `https://github.com/Fushanshui-j/MKAPIProvider.git`，Dependency Rule 选择 **Branch**，填写 `master`。将唯一的产品 `MKAPIProvider` 加入 App Target。
@@ -53,6 +57,8 @@ Button("运行网络示例") {
 }
 ```
 
+示例会先执行 `mkExampleFailures()`，分别展示业务拒绝、空消息、离线、超时、HTTP 503、解码失败和取消。取消时打印“不显示提示”。也可以单独调用这个同步函数。
+
 这里显式使用 `_Concurrency.Task`，避免与 Moya.Task 重名。示例的回调和 RxSwift 打印业务状态，async/await 打印包含 Ada 的成功值，Combine 打印完整响应和完成事件。无需依赖控制台的输出顺序。
 
 3. 把示例 `sampleData` 中的 code 从 200 改为 403，保留其他字段。再次运行，观察业务状态变为 serverFailed，同时 Combine 仍能收到模型。
@@ -79,6 +85,7 @@ struct MKExampleResponse<Value: Decodable>: MKAPIResponse, MKResponseProviding {
     let code: Int
     let message: String
     let data: Value?
+    var isSuccess: Bool { code == 200 }
 }
 
 enum MKExampleAPI: TargetType {
@@ -104,7 +111,7 @@ func loadNames() async throws -> [String] {
         MKExampleResponse<[String]>.self,
         target: .names
     )
-    guard response.mkIsSuccess else {
+    guard response.isSuccess else {
         throw NSError(domain: "Example", code: response.code,
                       userInfo: [NSLocalizedDescriptionKey: response.message])
     }
@@ -136,13 +143,13 @@ let type = MKExampleResponse<[String]>.self
 let request = provider.request(type, target: .names, callbackQueue: .main) { result in
     switch result {
     case .success(let response):
-        if response.mkIsSuccess {
+        if response.isSuccess {
             print(response.data ?? [])
         } else {
             print(response.message)
         }
     case .failure(let error):
-        print(error.localizedDescription)
+        print(MKResponseStatus(error: error))
     }
 }
 ```
@@ -158,7 +165,7 @@ do {
 } catch is CancellationError {
     // 页面离开后取消，无需展示网络错误
 } catch {
-    print(MKResponseStatus(error: error).failureMessage ?? "")
+    print(MKResponseStatus(error: error))
 }
 ```
 
@@ -174,10 +181,10 @@ provider.requestPublisher(type, target: .names)
     .receive(on: DispatchQueue.main)
     .sink(receiveCompletion: { completion in
         if case .failure(let error) = completion {
-            print(error.localizedDescription)
+            print(MKResponseStatus(error: error))
         }
     }, receiveValue: { response in
-        if response.mkIsSuccess { print(response.data ?? []) }
+        if response.isSuccess { print(response.data ?? []) }
     })
     .store(in: &subscriptions)
 ```
@@ -198,7 +205,7 @@ Single.just(Moya.Response(statusCode: 200, data: MKExampleAPI.names.sampleData))
     .subscribe(onSuccess: { response in
         print(MKResponseStatus(response: response))
     }, onFailure: { error in
-        print(error.localizedDescription)
+        print(MKResponseStatus(error: error))
     })
     .disposed(by: bag)
 ```
@@ -209,8 +216,8 @@ Single.just(Moya.Response(statusCode: 200, data: MKExampleAPI.names.sampleData))
 
 | 协议 | 何时使用 | 默认行为 |
 | --- | --- | --- |
-| MKAPIResponse | 所有泛型请求的完整响应模型 | 使用 JSONDecoder 解码，支持自定义 mkDecode |
-| MKResponseProviding | 需要统一判断业务成功或转换状态时 | 读取 code 和 message，code 为 200 时成功 |
+| MKAPIResponse | 所有泛型请求的完整响应模型 | 使用 JSONDecoder 解码，支持自定义 decode |
+| MKResponseProviding | 需要统一判断业务成功或转换状态时 | 必须提供 code、message 和 isSuccess，成功条件由模型决定 |
 
 ### 接口以 0 表示成功，字段名为 status、msg、result
 
@@ -222,7 +229,7 @@ struct MKResult<Value: Decodable>: MKAPIResponse, MKResponseProviding {
 
     var code: Int { status }
     var message: String { msg ?? "" }
-    var mkIsSuccess: Bool { status == 0 }
+    var isSuccess: Bool { status == 0 }
 }
 ```
 
@@ -234,7 +241,7 @@ struct MKResult<Value: Decodable>: MKAPIResponse, MKResponseProviding {
 struct MKProfile: MKAPIResponse {
     let userName: String
 
-    static func mkDecode(_ data: Data) throws -> sending Self {
+    static func decode(_ data: Data) throws -> sending Self {
         let decoder = JSONDecoder()
         decoder.keyDecodingStrategy = .convertFromSnakeCase
         return try decoder.decode(Self.self, from: data)
@@ -242,45 +249,60 @@ struct MKProfile: MKAPIResponse {
 }
 ```
 
-已有项目若提供 `APIResponse<T>.decode(_:)`，可通过以下扩展显式转发。只声明协议遵循会使用默认解码逻辑。保持 `sending Self` 签名，返回可安全转移的新值。
-
-```swift
-extension APIResponse: MKAPIResponse, MKResponseProviding {
-    static func mkDecode(_ data: Data) throws -> sending Self {
-        decode(data)
-    }
-}
-```
+已有模型如已实现相同签名的 `static func decode(_ data: Data) throws -> sending Self`，直接声明遵守 MKAPIResponse 即可。需要自定义解码时请核对方法签名，避免回落到默认 JSONDecoder。
 
 已有业务代码可以用 `typealias APIProvider = MKAPIProvider` 保留原类型名。动态字段可由项目自行引入 AnyCodable，传入 `APIResponse<AnyCodable>.self`。
 
 ## 状态与错误
 
-先检查 HTTP，再解码，最后由调用方判断业务状态。下表假设使用默认 JSONDecoder 和默认成功码。
+业务判断由模型的 `isSuccess` 决定。组件返回错误原因、原始 Error 和可用的 HTTP 状态码，保留业务消息原文，包括空白字符串。应用负责选择提示、图标、重试方式和本地化资源。
 
-| 实际响应 | 请求结果 | 状态转换 |
+| 场景 | 状态或 reason | 建议处理 |
 | --- | --- | --- |
-| 无网络、超时 | 失败 | requestFailed |
-| HTTP 401 或 500 | 失败，跳过模型解码 | requestFailed，可读取 statusCode |
-| HTTP 200，字段类型错误 | MoyaError.objectMapping | requestFailed |
-| HTTP 200，业务 code 为 401 | 正常返回响应 | serverFailed |
-| HTTP 200，code 为 200，data 为 null 且模型允许空值 | 正常返回响应 | success，页面自行判断空状态 |
+| 断网 | `.offline` | 提醒检查网络 |
+| 请求超时 | `.timedOut` | 提供重试 |
+| 主动取消 | `.cancelled` | 通常静默结束 |
+| HTTP 401、503 | `.httpStatus(401)`、`.httpStatus(503)` | 登录或服务错误 |
+| HTTP 200，字段类型不匹配 | `.decoding`，statusCode 仍为 200 | 检查模型与原始数据 |
+| 其他未识别错误 | `.other` | 应用兜底 |
+| 解码成功但 isSuccess 为 false | `.serverFailed(code:message:)` | 按业务码处理或使用可信消息 |
+| isSuccess 为 true 且 data 为空 | `.success` | 根据业务决定空态 |
 
-HTTP 204 虽然通过状态检查，默认解码器仍无法解析空响应体。需要在 mkDecode 中显式处理空数据。自定义解码如果吞掉错误并返回模型，调用方会收到该模型。
+`MKResponseStatus(response:)` 只处理已解码的模型。回调可使用 `MKResponseStatus(result:)`。Combine 的 receiveCompletion、async 的 catch 和 RxSwift 的 onFailure 用 `MKResponseStatus(error:)`。HTTP 204 的空响应需要自定义 decode 处理；若自行吞掉解码异常，组件只能按照返回的模型判断业务结果。
+
+### 在应用层统一生成提示
+
+以下函数属于示例工程。可直接在 ViewModel 中调用 `mkExampleMessage(MKResponseStatus(error: error))`，返回 nil 时不弹出提示。若服务端消息包含技术细节，请改用业务码映射。
 
 ```swift
-let status = MKResponseStatus(response: response)
-switch status {
-case .success:
-    print(response.data ?? [])
-case .serverFailed(let code, let message):
-    print(code, message)
-case .requestFailed(let error, let message, let statusCode):
-    print(error, message, statusCode as Any)
+/// 应用层示例。生产项目可在此使用本地化资源，或按页面选择提示。
+func mkExampleMessage(_ status: MKResponseStatus) -> String? {
+    switch status {
+    case .success:
+        return nil
+    case .serverFailed(_, let message):
+        let text = message.trimmingCharacters(in: .whitespacesAndNewlines)
+        return text.isEmpty ? "操作失败，请重试" : text
+    case .requestFailed(_, let reason, _):
+        switch reason {
+        case .offline: return "请检查网络连接"
+        case .timedOut: return "请求超时，请重试"
+        case .httpStatus(401): return "请重新登录"
+        case .httpStatus: return "服务暂时不可用"
+        case .decoding: return "数据格式不正确"
+        case .cancelled: return nil
+        case .other: return "加载失败，请重试"
+        }
+    }
 }
 ```
 
-上例中的 response 已成功解码，因此只会进入前两个分支。处理请求失败时用 `MKResponseStatus(error:)`，或者直接转换回调中的 Result。展示错误提示可读取 `failureMessage`，成功时为 nil。
+### 从旧版迁移
+
+- 将 `mkIsSuccess` 改为 `isSuccess`。原先依赖默认 200 的模型需要显式实现 `var isSuccess: Bool { code == 200 }`。
+- 自定义 `mkDecode(_:)` 请更名为 `decode(_:)`。旧方法不会被新协议自动调用。
+- `.requestFailed` 第二个关联值由 String 改为 MKRequestFailureReason。将 `failureMessage`、`mkRequestFailDesc`、`mkRequestSuccCode` 的使用迁到项目层。创建状态时无需额外配置。
+- 携带数据时，可用 `mkExampleMessage(valueStatus.status)` 复用同一个提示函数。
 
 - `MKResponseCompletedBlock` 用于只回传状态的业务方法。
 - `MKResponseValueCompletedBlock<Value>` 用于同时回传转换后的数据。
@@ -317,6 +339,6 @@ HTTP 200 中的业务失效码应在解码后处理。涉及 UI 时切换到主�
 
 **为什么传入完整响应类型？** JSON 的根对象是 code、message、data 组成的对象。传入 data 的类型会让解码器从根节点直接读取业务字段。分页接口可传入 `MKExampleResponse<Page<Item>>.self`，其中 Page 和 Item 由项目定义。
 
-**为什么业务失败仍进入 receiveValue 或 onSuccess？** HTTP 和模型解码均已成功。请检查 mkIsSuccess 或使用 MKResponseStatus 进行业务判断。
+**为什么业务失败仍进入 receiveValue 或 onSuccess？** HTTP 和模型解码均已成功。请检查 isSuccess 或使用 MKResponseStatus 进行业务判断。
 
 **如何验证不同错误？** 修改示例 sampleData 中的 code 可模拟业务失败。将 data 改为数字可模拟类型不匹配。模拟 HTTP 401 或超时时，请自定义 Moya 的 endpointClosure，单改 JSON 中的 code 不会改变 HTTP 状态码。

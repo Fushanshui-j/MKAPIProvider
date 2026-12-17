@@ -1,13 +1,13 @@
 import Foundation
 import Moya
 
-/// 表示整个响应体。项目可覆盖 mkDecode 以处理自定义字段、容错和业务通知。
+/// 表示整个响应体。项目可覆盖 decode 以处理自定义字段、容错和业务通知。
 public protocol MKAPIResponse: Decodable, SendableMetatype {
-    static func mkDecode(_ data: Data) throws -> sending Self
+    static func decode(_ data: Data) throws -> sending Self
 }
 
 public extension MKAPIResponse {
-    static func mkDecode(_ data: Data) throws -> sending Self {
+    static func decode(_ data: Data) throws -> sending Self {
         try JSONDecoder().decode(Self.self, from: data)
     }
 
@@ -15,7 +15,7 @@ public extension MKAPIResponse {
     static func mkDecodeResponse(_ response: Moya.Response) throws -> sending Self {
         _ = try response.filterSuccessfulStatusCodes()
         do {
-            return try mkDecode(response.data)
+            return try decode(response.data)
         } catch {
             throw MoyaError.objectMapping(error, response)
         }

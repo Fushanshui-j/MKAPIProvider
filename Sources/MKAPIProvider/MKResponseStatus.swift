@@ -2,48 +2,21 @@ import Foundation
 import Moya
 import Alamofire
 
-public extension Int {
-    static let mkRequestSuccCode = 200
-}
-
-public extension String {
-    static var mkRequestFailDesc: String { "网络断开啦\n请连接后重试" }
-}
-
-/// 独立于解码协议，只有需要转换业务状态的响应才需要遵守。
+/// 由业务模型定义成功条件。message 原样透传，允许空字符串。
 public protocol MKResponseProviding {
     var code: Int { get }
     var message: String { get }
-    var mkIsSuccess: Bool { get }
+    var isSuccess: Bool { get }
 }
 
-public extension MKResponseProviding {
-    var mkIsSuccess: Bool { code == .mkRequestSuccCode }
-}
-
-private let mkFallbackMessage = "出了点小问题，请稍后重试～"
-
-private extension MKResponseProviding {
-    var mkFailureMessage: String {
-        message.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ? mkFallbackMessage : message
-    }
-}
-
-private func requestFailureDetails(for error: Error, statusCode: Int?) -> (message: String, statusCode: Int?) {
-    let underlying: Error
-    if case let MoyaError.underlying(cause, _) = error {
-        underlying = cause
-    } else {
-        underlying = error
-    }
-    let code = statusCode ?? (error as? MoyaError)?.response?.statusCode
-        ?? (underlying as? AFError)?.responseCode
-    if let code {
-        return (mkFallbackMessage, code)
-    }
-    let nsError = ((underlying as? AFError)?.underlyingError ?? underlying) as NSError
-    let offline = nsError.domain == NSURLErrorDomain && nsError.code == NSURLErrorNotConnectedToInternet
-    return (offline ? .mkRequestFailDesc : error.localizedDescription, nil)
+/// 请求失败的技术原因。业务失败单独使用 serverFailed。
+public enum MKRequestFailureReason: Equatable, Sendable {
+    case offline
+    case timedOut
+    case cancelled
+    case httpStatus(Int)
+    case decoding
+    case other
 }
 
 public typealias MKResponseCompletedBlock = (_ completed: MKResponseStatus) -> Void
@@ -52,84 +25,98 @@ public typealias MKResponseValueCompletedBlock<Value> = (_ completed: MKResponse
 public enum MKResponseStatus: Equatable {
     case success
     case serverFailed(code: Int, message: String)
-    case requestFailed(error: Error, message: String, statusCode: Int?)
+    /// statusCode 是原始 HTTP 状态码，解码失败时也可能为 200。
+    case requestFailed(error: Error, reason: MKRequestFailureReason, statusCode: Int?)
 
     public init<T: MKResponseProviding>(response: T) {
-        if response.mkIsSuccess {
-            self = .success
-        } else {
-            self = .serverFailed(code: response.code, message: response.mkFailureMessage)
-        }
+        self = response.isSuccess ? .success : .serverFailed(code: response.code, message: response.message)
     }
 
     public init(error: Error, statusCode: Int? = nil) {
-        let failure = requestFailureDetails(for: error, statusCode: statusCode)
-        self = .requestFailed(error: error, message: failure.message, statusCode: failure.statusCode)
+        let moya = error as? MoyaError
+        let cause: Error
+        if case let .underlying(wrapped, _) = moya {
+            cause = wrapped
+        } else {
+            cause = error
+        }
+        let af = cause as? AFError
+        let code = statusCode ?? moya?.response?.statusCode ?? af?.responseCode
+        let underlying = af?.underlyingError ?? cause
+        let reason = Self.classify(underlying, statusCode: code, cancelled: af?.isExplicitlyCancelledError == true)
+        self = .requestFailed(error: error, reason: reason, statusCode: code)
+    }
+
+    private static func classify(_ error: Error, statusCode: Int?, cancelled: Bool) -> MKRequestFailureReason {
+        let nsError = error as NSError
+        if cancelled || error is CancellationError { return .cancelled }
+        if nsError.domain == NSURLErrorDomain {
+            switch nsError.code {
+            case NSURLErrorCancelled: return .cancelled
+            case NSURLErrorNotConnectedToInternet: return .offline
+            case NSURLErrorTimedOut: return .timedOut
+            default: break
+            }
+        }
+        if let statusCode, !(200...299).contains(statusCode) { return .httpStatus(statusCode) }
+        if error is DecodingError { return .decoding }
+        switch error as? MoyaError {
+        case .objectMapping, .jsonMapping, .stringMapping, .imageMapping: return .decoding
+        default: return .other
+        }
     }
 
     public init<T: MKResponseProviding>(result: Result<T, Error>) {
         switch result {
-        case .success(let response):
-            self.init(response: response)
-        case .failure(let error):
-            self.init(error: error)
-        }
-    }
-
-    public var failureMessage: String? {
-        switch self {
-        case .success:
-            return nil
-        case .serverFailed(_, let message), .requestFailed(_, let message, _):
-            return message
+        case .success(let response): self.init(response: response)
+        case .failure(let error): self.init(error: error)
         }
     }
 
     public static func == (lhs: Self, rhs: Self) -> Bool {
         switch (lhs, rhs) {
-        case (.success, .success):
-            return true
-        case let (.requestFailed(lError, lMsg, lCode), .requestFailed(rError, rMsg, rCode)):
-            return lError.localizedDescription == rError.localizedDescription &&
-            lMsg == rMsg && lCode == rCode
-        case let (.serverFailed(lCode, lMsg), .serverFailed(rCode, rMsg)):
-            return lCode == rCode && lMsg == rMsg
-        default:
-            return false
+        case (.success, .success): return true
+        case let (.serverFailed(a, b), .serverFailed(c, d)): return a == c && b == d
+        case let (.requestFailed(le, lr, lc), .requestFailed(re, rr, rc)):
+            let left = le as NSError
+            let right = re as NSError
+            return lr == rr && lc == rc && left.domain == right.domain && left.code == right.code
+        default: return false
         }
     }
 }
 
-/// 相等性只比较请求状态，不比较成功时的业务值。
+/// 与 MKResponseStatus 共用判断逻辑。相等性只比较状态，不比较成功时的值。
 public enum MKResponseValueStatus<Value>: Equatable {
     case success(value: Value?)
     case serverFailed(code: Int, message: String)
-    case requestFailed(error: Error, message: String, statusCode: Int?)
+    case requestFailed(error: Error, reason: MKRequestFailureReason, statusCode: Int?)
 
     public init<T: MKResponseProviding>(response: T, value: Value? = nil) {
-        if response.mkIsSuccess {
-            self = .success(value: value)
-        } else {
-            self = .serverFailed(code: response.code, message: response.mkFailureMessage)
-        }
+        self.init(status: MKResponseStatus(response: response), value: value)
     }
 
     public init(error: Error, statusCode: Int? = nil) {
-        let failure = requestFailureDetails(for: error, statusCode: statusCode)
-        self = .requestFailed(error: error, message: failure.message, statusCode: failure.statusCode)
+        self.init(status: MKResponseStatus(error: error, statusCode: statusCode), value: nil)
     }
 
-    public static func == (lhs: Self, rhs: Self) -> Bool {
-        switch (lhs, rhs) {
-        case (.success, .success):
-            return true
-        case let (.requestFailed(lError, lMsg, lCode), .requestFailed(rError, rMsg, rCode)):
-            return lError.localizedDescription == rError.localizedDescription &&
-            lMsg == rMsg && lCode == rCode
-        case let (.serverFailed(lCode, lMsg), .serverFailed(rCode, rMsg)):
-            return lCode == rCode && lMsg == rMsg
-        default:
-            return false
+    private init(status: MKResponseStatus, value: Value?) {
+        switch status {
+        case .success: self = .success(value: value)
+        case let .serverFailed(code, message): self = .serverFailed(code: code, message: message)
+        case let .requestFailed(error, reason, code):
+            self = .requestFailed(error: error, reason: reason, statusCode: code)
         }
     }
+
+    public var status: MKResponseStatus {
+        switch self {
+        case .success: return .success
+        case let .serverFailed(code, message): return .serverFailed(code: code, message: message)
+        case let .requestFailed(error, reason, code):
+            return .requestFailed(error: error, reason: reason, statusCode: code)
+        }
+    }
+
+    public static func == (lhs: Self, rhs: Self) -> Bool { lhs.status == rhs.status }
 }
